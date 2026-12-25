@@ -1,16 +1,9 @@
-import sys
-from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from sqlalchemy import text
-from etl.db_connection import engine
+from pathlib import Path
 
-# PAGE CONFIGURATION
 st.set_page_config(
     page_title="Retail Business Intelligence",
     page_icon="📊",
@@ -18,189 +11,58 @@ st.set_page_config(
 )
 
 st.title("Retail Business Intelligence Dashboard")
-st.caption("Enterprise Retail Data Warehouse | SQL + Python")
+st.caption("Retail Data Warehouse | Python ETL | SQL | Streamlit")
 
-
-# FETCH DASHBOARD DATA
-@st.cache_data(ttl=60)
+# Load cleaned CSV data from the GitHub project
+@st.cache_data
 def load_data():
+    project_root = Path(__file__).resolve().parents[1]
+    csv_path = project_root / "data" / "retail_sales_clean.csv"
 
-    with engine.connect() as conn:
+    df = pd.read_csv(csv_path)
+    df["order_date"] = pd.to_datetime(df["order_date"])
+    return df
 
-        # 1. Total Revenue
-        revenue = pd.read_sql(text("""
-            SELECT SUM(oi.quantity * oi.unit_price) AS revenue
-            FROM orders o
-            JOIN order_items oi ON o.order_id = oi.order_id
-            WHERE o.order_status = 'Completed'
-        """), conn)
-
-        # 2. Completed Orders
-        orders = pd.read_sql(text("""
-            SELECT COUNT(*) AS total_orders
-            FROM orders
-            WHERE order_status = 'Completed'
-        """), conn)
-
-        # 3. Total Customers
-        customers = pd.read_sql(text("""
-            SELECT COUNT(*) AS total_customers
-            FROM customers
-        """), conn)
-
-        # 4. Total Products
-        products = pd.read_sql(text("""
-            SELECT COUNT(*) AS total_products
-            FROM products
-        """), conn)
-
-        # 5. Monthly Revenue
-        monthly = pd.read_sql(text("""
-            SELECT
-                DATE_FORMAT(o.order_date, '%Y-%m') AS month,
-                SUM(oi.quantity * oi.unit_price) AS revenue
-            FROM orders o
-            JOIN order_items oi ON o.order_id = oi.order_id
-            WHERE o.order_status = 'Completed'
-            GROUP BY DATE_FORMAT(o.order_date, '%Y-%m')
-            ORDER BY month
-        """), conn)
-
-        # 6. Top Products
-        top_products = pd.read_sql(text("""
-            SELECT
-                p.product_name,
-                SUM(oi.quantity) AS quantity_sold
-            FROM products p
-            JOIN order_items oi ON p.product_id = oi.product_id
-            JOIN orders o ON oi.order_id = o.order_id
-            WHERE o.order_status = 'Completed'
-            GROUP BY p.product_id, p.product_name
-            ORDER BY quantity_sold DESC
-        """), conn)
-
-        # 7. Inventory Alerts
-        inventory = pd.read_sql(text("""
-            SELECT
-                p.product_name,
-                s.store_name,
-                i.stock_quantity,
-                i.reorder_level
-            FROM inventory i
-            JOIN products p ON i.product_id = p.product_id
-            JOIN stores s ON i.store_id = s.store_id
-            WHERE i.stock_quantity < i.reorder_level
-        """), conn)
-
-        # 8. Profit Analytics
-        profit = pd.read_sql(text("""
-            SELECT
-                SUM(oi.quantity * oi.unit_price) AS revenue,
-                SUM(oi.quantity * p.cost_price) AS total_cost,
-                SUM(oi.quantity * (oi.unit_price - p.cost_price))
-                    AS gross_profit,
-                ROUND(
-                    SUM(oi.quantity * (oi.unit_price - p.cost_price))
-                    / NULLIF(SUM(oi.quantity * oi.unit_price), 0) * 100,
-                    2
-                ) AS profit_margin
-            FROM orders o
-            JOIN order_items oi ON o.order_id = oi.order_id
-            JOIN products p ON oi.product_id = p.product_id
-            WHERE o.order_status = 'Completed'
-        """), conn)
-
-        # 9. Customer Segmentation
-        customer_segments = pd.read_sql(text("""
-            WITH customer_sales AS (
-                SELECT
-                    c.customer_id,
-                    c.customer_name,
-                    c.city,
-                    COUNT(DISTINCT o.order_id) AS total_orders,
-                    SUM(oi.quantity * oi.unit_price) AS total_spending
-                FROM customers c
-                JOIN orders o ON c.customer_id = o.customer_id
-                JOIN order_items oi ON o.order_id = oi.order_id
-                WHERE o.order_status = 'Completed'
-                GROUP BY c.customer_id, c.customer_name, c.city
-            )
-            SELECT *,
-                CASE
-                    WHEN total_spending >= 50000 THEN 'Premium'
-                    WHEN total_spending >= 20000 THEN 'Regular'
-                    ELSE 'Standard'
-                END AS customer_segment
-            FROM customer_sales
-            ORDER BY total_spending DESC
-        """), conn)
-
-    # RETURN ALL DATA
-    return (
-        revenue, orders, customers, products,
-        monthly, top_products, inventory,
-        profit, customer_segments
-    )
-
-
-# DASHBOARD EXECUTION
 try:
+    df = load_data()
 
-    (
-        revenue, orders, customers, products,
-        monthly, top_products, inventory,
-        profit, customer_segments
-    ) = load_data()
+    # Use completed orders for business performance
+    completed = df[
+        df["order_status"].str.lower() == "completed"
+    ].copy()
 
-    # KPI CARDS
+    if completed.empty:
+        st.warning("No completed sales records found.")
+        st.stop()
+
+    # KPI calculations
+    total_revenue = completed["revenue"].sum()
+    total_orders = completed["order_id"].nunique()
+    total_customers = completed["customer_id"].nunique()
+    total_products = completed["product_name"].nunique()
+
     st.subheader("Business Performance")
 
     c1, c2, c3, c4 = st.columns(4)
 
-    c1.metric(
-        "Total Revenue",
-        f"₹{revenue.iloc[0]['revenue']:,.0f}"
-    )
-
-    c2.metric(
-        "Completed Orders",
-        int(orders.iloc[0]["total_orders"])
-    )
-
-    c3.metric(
-        "Total Customers",
-        int(customers.iloc[0]["total_customers"])
-    )
-
-    c4.metric(
-        "Total Products",
-        int(products.iloc[0]["total_products"])
-    )
-
-    # PROFITABILITY ANALYSIS
-    st.subheader("Profitability Analysis")
-
-    p1, p2, p3 = st.columns(3)
-
-    p1.metric(
-        "Gross Profit",
-        f"₹{profit.iloc[0]['gross_profit']:,.0f}"
-    )
-
-    p2.metric(
-        "Total Product Cost",
-        f"₹{profit.iloc[0]['total_cost']:,.0f}"
-    )
-
-    p3.metric(
-        "Profit Margin",
-        f"{profit.iloc[0]['profit_margin']:.2f}%"
-    )
+    c1.metric("Total Revenue", f"₹{total_revenue:,.0f}")
+    c2.metric("Completed Orders", f"{total_orders:,}")
+    c3.metric("Total Customers", f"{total_customers:,}")
+    c4.metric("Total Products", f"{total_products:,}")
 
     st.divider()
 
-    # MONTHLY REVENUE
+    # Monthly revenue
     st.subheader("Monthly Revenue Analysis")
+
+    monthly = (
+        completed.assign(
+            month=completed["order_date"].dt.to_period("M").astype(str)
+        )
+        .groupby("month", as_index=False)["revenue"]
+        .sum()
+        .sort_values("month")
+    )
 
     fig = px.bar(
         monthly,
@@ -216,8 +78,14 @@ try:
 
     st.plotly_chart(fig, use_container_width=True)
 
-    # PRODUCT PERFORMANCE
+    # Product performance
     st.subheader("Product Performance")
+
+    top_products = (
+        completed.groupby("product_name", as_index=False)
+        .agg(quantity_sold=("quantity", "sum"))
+        .sort_values("quantity_sold", ascending=False)
+    )
 
     fig2 = px.bar(
         top_products,
@@ -231,8 +99,27 @@ try:
 
     st.divider()
 
-    # CUSTOMER ANALYTICS
+    # Customer analytics
     st.subheader("Customer Analytics")
+
+    customer_segments = (
+        completed.groupby(
+            ["customer_id", "customer_name", "city"],
+            as_index=False
+        )
+        .agg(
+            total_orders=("order_id", "nunique"),
+            total_spending=("revenue", "sum")
+        )
+    )
+
+    customer_segments["customer_segment"] = customer_segments[
+        "total_spending"
+    ].apply(
+        lambda x: "Premium" if x >= 50000
+        else "Regular" if x >= 20000
+        else "Standard"
+    )
 
     fig3 = px.bar(
         customer_segments,
@@ -252,32 +139,24 @@ try:
     st.subheader("Customer Segmentation Details")
 
     st.dataframe(
-        customer_segments[
-            [
-                "customer_name",
-                "city",
-                "total_orders",
-                "total_spending",
-                "customer_segment"
-            ]
-        ],
+        customer_segments,
         use_container_width=True
     )
 
     st.divider()
 
-    # INVENTORY ANALYSIS
-    st.subheader("Low Stock Inventory Alerts")
+    # Detailed sales records
+    st.subheader("Sales Records")
 
-    if inventory.empty:
-        st.success("All products have sufficient inventory.")
-    else:
-        st.warning("Some products need restocking.")
-        st.dataframe(inventory, use_container_width=True)
+    st.dataframe(
+        completed.sort_values("order_date", ascending=False),
+        use_container_width=True
+    )
 
-    # DETAILED SALES RECORDS
-    with st.expander("View detailed sales records"):
-        st.dataframe(monthly, use_container_width=True)
+    st.caption(
+        "Dashboard data source: cleaned retail_sales_clean.csv. "
+        "Only completed orders are included in performance metrics."
+    )
 
 except Exception as error:
     st.error(f"Dashboard error: {error}")
